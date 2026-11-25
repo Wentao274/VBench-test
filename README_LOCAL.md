@@ -381,17 +381,64 @@ python run_vbench_main.py \
     --output_dir ./sampled_videos/my_model
 ```
 
-### 只评测已有视频（跳过采样）
+### 只评测已有视频（--skip_sample 操作手册）
 
-跳过 Step 1，直接对已生成的视频进行评测。自动使用 `--output_dir` 下**最新**的时间戳目录：
+适用：视频已全部生成（采样完成），只需评测。**评测纯本地——不需要模型服务/Gateway 在线**，采样结束后即可停掉 serving。
+
+`--skip_sample` 自动使用 `--output_dir` 下**最新**的时间戳目录。
+
+**第 0 步 · 确认视频目标**
 
 ```bash
-python run_vbench_main.py \
-    --gateway_url http://localhost:8000 \
-    --model minimax-h3 --all \
-    --output_dir ./sampled_videos/my_model \
-    --skip_sample
+ls ./sampled_videos/h3/                                    # 确认最新时间戳目录就是目标
+find ./sampled_videos/h3/<时间戳> -name "*.mp4" | wc -l    # 数量核对（全量 6220）
 ```
+
+**第 1 步 · 确保 GPU 空闲**（评测约需 8~16G 显存）
+
+```bash
+nvidia-smi                            # 查各卡空闲显存
+```
+
+同机还有模型 serving 时：**停掉它**（评测不需要模型服务），或换空闲卡 `--gpu_id N`。
+
+**第 2 步 · 评测前置体检**（该模式自动跳过 Gateway 检查，只查 CUDA / 权重 / detectron2 / 视频数）
+
+```bash
+./run.sh --skip_sample --preflight
+```
+
+**第 3 步 · 按需处理权重**
+
+```bash
+python evaluate_videos.py --all --download_weights   # 预检报缺权重时
+rm -f ~/.cache/clip/ViT-L-14.pt                       # 曾下载失败报 SHA256 mismatch 时（对应维度重跑会自动重下）
+```
+
+**第 4 步 · 启动评测**（建议 tmux）
+
+```bash
+tmux new -s vbench_eval
+./run.sh --skip_sample
+# Ctrl+B 再按 D 脱离；回来: tmux attach -t vbench_eval
+```
+
+16 个维度顺序评测，**每完成一个维度立即落盘** `final_scores.json`；中断后重跑同一命令，成功维度自动复用（标 `(reused)`），只补失败/未完成的维度。
+
+**第 5 步 · 查看结果**
+
+`<output_dir>/<时间戳>/evaluation_results/final_scores.json`，终端亦打印 16 维分数表 + Quality / Semantic / Total 汇总；多次评测用 `compare_runs.py` 对比。
+
+**常见故障对照**
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `torch.OutOfMemoryError` | GPU 被占用（如 serving） | 停 serving 或 `--gpu_id` 换卡 |
+| `SHA256 checksum does not match` | CLIP 权重下载损坏 | `rm ~/.cache/clip/` 对应文件后重跑 |
+| Gateway 检查失败 | 误用非 skip_sample 模式 | 确认命令带 `--skip_sample` |
+| 个别维度失败 | 见该维度 stderr 输出 | 重跑 `./run.sh --skip_sample` 只补失败维度 |
+
+> 不用 run.sh 的等价命令：`python run_vbench_main.py --gateway_url <GATEWAY_URL> --model minimax-h3 --all --output_dir ./sampled_videos/h3 --skip_sample`
 
 ---
 
