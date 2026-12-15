@@ -68,10 +68,12 @@ cd VBench-test
 ./setup_env.sh                       # 不测 GRiT 4 维可加 --skip-detectron2
 ```
 
+> 机器上装有 `uv` 时，脚本**自动优先使用 uv**（`uv venv` + `uv pip`，安装更快）；未装则回退标准 venv + pip（venv 缺 pip 时用 ensurepip 自动引导）；`--use-pip` 可强制经典模式。
+
 detectron2 安装失败只会 `[WARN]` 不会中断（GitHub 源码编译约 5~15 分钟，机器需可访问 github.com），其余依赖不受影响。
 
 <details>
-<summary>手动等价步骤（脚本不可用 / Windows / uv 用户）</summary>
+<summary>手动等价步骤（脚本不可用 / Windows）</summary>
 
 ```bash
 # venv 用户先执行: python -m venv .venv && source .venv/bin/activate
@@ -297,10 +299,12 @@ cd VBench-test
 ./setup_env.sh                       # 不测 GRiT 4 维可加 --skip-detectron2
 ```
 
+> 机器上装有 `uv` 时，脚本**自动优先使用 uv**（`uv venv` + `uv pip`，安装更快）；未装则回退标准 venv + pip（venv 缺 pip 时用 ensurepip 自动引导）；`--use-pip` 可强制经典模式。
+
 detectron2 安装失败只会 `[WARN]` 不会中断（GitHub 源码编译约 5~15 分钟，机器需可访问 github.com），其余依赖不受影响。
 
 <details>
-<summary>手动等价步骤（脚本不可用 / Windows / uv 用户）</summary>
+<summary>手动等价步骤（脚本不可用 / Windows）</summary>
 
 ```bash
 # venv 用户先执行: python -m venv .venv && source .venv/bin/activate

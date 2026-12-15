@@ -3,19 +3,20 @@
 # VBench 一键环境安装脚本
 #
 # 用法:
-#   ./setup_env.sh                     全量: venv + cu118 torch + requirements.txt + detectron2 + 自检
+#   ./setup_env.sh                     默认: 装有 uv 时优先用 uv，否则回退标准 venv+pip
+#   ./setup_env.sh --use-pip           强制使用标准 venv + pip（不用 uv）
 #   ./setup_env.sh --skip-detectron2   跳过 detectron2（不测 GRiT 4 维时）
 #   ./setup_env.sh --venv <目录>       指定虚拟环境目录（默认 .venv）
 #   ./setup_env.sh -h                  帮助
 #
 # 说明:
 #   - 幂等，可重复运行：已有 venv 直接复用；torch / detectron2 已装则跳过。
-#   - venv 里缺 pip 时自动用 ensurepip 引导（uv 创建的 venv 默认不装 pip）。
+#   - 优先使用 uv：安装更快，且 uv 创建/管理的 venv 与 uv pip 完全一致；
+#     机器未装 uv 时自动回退标准 venv + pip（pip 缺失时用 ensurepip 引导）。
 #   - detectron2 无法并入 requirements.txt（PyPI 无官方包、构建期依赖
 #     torch、需 --no-build-isolation 绕开 pip 构建隔离），因此由本脚本
 #     统一安装，避免部署时漏装导致 object_class / multiple_objects /
 #     color / spatial_relationship 四个维度失败。
-#   - uv 用户请参照 README_LOCAL.md 前置条件「方式 B」手动执行。
 #   - 需在仓库根目录运行（依赖 requirements.txt）。
 # ============================================================
 set -euo pipefail
@@ -24,6 +25,7 @@ usage() {
     cat <<'EOF'
 用法: ./setup_env.sh [选项]
 
+  --use-pip           强制使用标准 venv + pip（默认: 有 uv 用 uv）
   --skip-detectron2   跳过 detectron2 安装（不测 GRiT 4 维时）
   --venv <目录>       虚拟环境目录（默认 .venv）
   -h, --help          显示本帮助
@@ -32,9 +34,11 @@ EOF
 }
 
 VENV_DIR="${VENV_DIR:-.venv}"
+FORCE_PIP=false
 SKIP_DETECTRON2=false
 while [ $# -gt 0 ]; do
     case "$1" in
+        --use-pip) FORCE_PIP=true; shift ;;
         --skip-detectron2) SKIP_DETECTRON2=true; shift ;;
         --venv) VENV_DIR="${2:?--venv 需要一个目录参数}"; shift 2 ;;
         -h|--help) usage 0 ;;
@@ -46,20 +50,35 @@ REQ_FILE="requirements.txt"
 [ -f "$REQ_FILE" ] || { echo "ERROR: 找不到 $REQ_FILE — 请在仓库根目录运行本脚本" >&2; exit 1; }
 
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-command -v "$PYTHON_BIN" >/dev/null 2>&1 || PYTHON_BIN=python
-command -v "$PYTHON_BIN" >/dev/null 2>&1 \
-    || { echo "ERROR: 未找到 python3 / python，请先安装 Python >= 3.8（推荐 3.10）" >&2; exit 1; }
+# 用实际执行探测而非 command -v（Windows 存在无法运行的 python3.exe 商店桩）
+if ! "$PYTHON_BIN" -c 'import sys' >/dev/null 2>&1; then
+    PYTHON_BIN=python
+fi
+if ! "$PYTHON_BIN" -c 'import sys' >/dev/null 2>&1; then
+    { echo "ERROR: 未找到可用的 python3 / python，请先安装 Python >= 3.8（推荐 3.10）" >&2; exit 1; }
+fi
 
 if ! "$PYTHON_BIN" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
     echo "ERROR: 需要 Python >= 3.8（推荐 3.10），当前: $("$PYTHON_BIN" --version 2>&1)" >&2
     exit 1
 fi
 
+# uv 检测：默认有 uv 用 uv；--use-pip 强制经典模式
+USE_UV=false
+if [ "$FORCE_PIP" = false ] && command -v uv >/dev/null 2>&1; then
+    USE_UV=true
+fi
+
 echo "============================================================"
 echo " VBench 环境安装"
 echo "============================================================"
-echo "  Python:  $("$PYTHON_BIN" --version 2>&1)"
-echo "  Venv:    $VENV_DIR"
+echo "  Python:    $("$PYTHON_BIN" --version 2>&1)"
+echo "  Venv:      $VENV_DIR"
+if [ "$USE_UV" = true ]; then
+    echo "  Installer: uv ($(uv --version 2>/dev/null || echo uv))"
+else
+    echo "  Installer: venv + pip$( [ "$FORCE_PIP" = true ] && echo '（--use-pip 强制）' || echo '' )"
+fi
 echo
 
 # ---- 1. 虚拟环境 ----
@@ -71,7 +90,11 @@ elif [ -x "$VENV_DIR/Scripts/python.exe" ]; then
     echo "[SKIP] 虚拟环境已存在: $VENV_DIR"
 else
     echo "[1/5] 创建虚拟环境: $VENV_DIR"
-    "$PYTHON_BIN" -m venv "$VENV_DIR"
+    if [ "$USE_UV" = true ]; then
+        uv venv --python "$PYTHON_BIN" "$VENV_DIR"
+    else
+        "$PYTHON_BIN" -m venv "$VENV_DIR"
+    fi
     if [ -x "$VENV_DIR/bin/python" ]; then
         VENV_PY="$VENV_DIR/bin/python"
     else
@@ -79,12 +102,21 @@ else
     fi
 fi
 
-# ---- 1b. 引导 pip（uv 创建的 venv 默认不带 pip）----
-if ! "$VENV_PY" -m pip --version >/dev/null 2>&1; then
+# 安装器统一封装：uv 模式用 uv pip（指定解释器），经典模式用 python -m pip
+pip_install() {
+    if [ "$USE_UV" = true ]; then
+        uv pip install --python "$VENV_PY" "$@"
+    else
+        "$VENV_PY" -m pip install "$@"
+    fi
+}
+
+# ---- 1b. 经典模式专用：venv 缺 pip 时用 ensurepip 引导（uv 创建的 venv 默认不装 pip）----
+if [ "$USE_UV" = false ] && ! "$VENV_PY" -m pip --version >/dev/null 2>&1; then
     echo "[FIX] 虚拟环境中没有 pip（uv 创建的 venv 默认不装），正在用 ensurepip 引导..."
     if ! "$VENV_PY" -m ensurepip --upgrade >/dev/null 2>&1; then
         echo "ERROR: ensurepip 引导失败。可选方案:" >&2
-        echo "  a) 机器上有 uv: 用 uv pip 完成后续安装（参照 README_LOCAL.md「方式 B」）" >&2
+        echo "  a) 机器上有 uv: 重跑本脚本（默认自动用 uv，无需 pip）" >&2
         echo "  b) 重建带 pip 的标准 venv: rm -rf $VENV_DIR && python3 -m venv $VENV_DIR 后重跑本脚本" >&2
         echo "     （重建会清空 venv 内已装依赖，需重下 torch 等；视频数据不受影响）" >&2
         exit 1
@@ -92,21 +124,26 @@ if ! "$VENV_PY" -m pip --version >/dev/null 2>&1; then
 fi
 
 # ---- 2. 构建工具链（detectron2 的 --no-build-isolation 需要它们在环境内）----
-echo "[2/5] 升级 pip / setuptools / wheel"
-"$VENV_PY" -m pip install --upgrade pip setuptools wheel
+if [ "$USE_UV" = true ]; then
+    echo "[2/5] 安装构建工具链（uv 模式: setuptools / wheel / pip）"
+    pip_install setuptools wheel pip
+else
+    echo "[2/5] 升级 pip / setuptools / wheel"
+    pip_install --upgrade pip setuptools wheel
+fi
 
 # ---- 3. torch（cu118，必须先于 requirements.txt 单独安装）----
 if "$VENV_PY" -c 'import torch' >/dev/null 2>&1; then
     echo "[SKIP] torch 已安装: $("$VENV_PY" -c 'import torch; print(torch.__version__)')"
 else
     echo "[3/5] 安装 GPU 版 torch / torchvision (cu118)..."
-    "$VENV_PY" -m pip install torch torchvision \
+    pip_install torch torchvision \
         --index-url https://download.pytorch.org/whl/cu118
 fi
 
 # ---- 4. requirements.txt ----
 echo "[4/5] 安装 requirements.txt..."
-"$VENV_PY" -m pip install -r "$REQ_FILE"
+pip_install -r "$REQ_FILE"
 
 # ---- 5. detectron2（可选，失败不中断）----
 if [ "$SKIP_DETECTRON2" = true ]; then
@@ -115,7 +152,7 @@ elif "$VENV_PY" -c 'import detectron2' >/dev/null 2>&1; then
     echo "[SKIP] detectron2 已安装"
 else
     echo "[5/5] 安装 detectron2（GitHub 源码编译，约 5~15 分钟，需可访问 github.com）..."
-    if ! "$VENV_PY" -m pip install --no-build-isolation \
+    if ! pip_install --no-build-isolation \
         'detectron2@git+https://github.com/facebookresearch/detectron2.git'; then
         echo "[WARN] detectron2 安装失败 — 常见原因: github.com 不可达、缺少编译器 / CUDA toolkit" >&2
         echo "       不影响其余 12 个维度。需要 GRiT 4 维（object_class / multiple_objects /" >&2
