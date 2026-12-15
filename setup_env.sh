@@ -10,6 +10,7 @@
 #
 # 说明:
 #   - 幂等，可重复运行：已有 venv 直接复用；torch / detectron2 已装则跳过。
+#   - venv 里缺 pip 时自动用 ensurepip 引导（uv 创建的 venv 默认不装 pip）。
 #   - detectron2 无法并入 requirements.txt（PyPI 无官方包、构建期依赖
 #     torch、需 --no-build-isolation 绕开 pip 构建隔离），因此由本脚本
 #     统一安装，避免部署时漏装导致 object_class / multiple_objects /
@@ -75,6 +76,18 @@ else
         VENV_PY="$VENV_DIR/bin/python"
     else
         VENV_PY="$VENV_DIR/Scripts/python.exe"
+    fi
+fi
+
+# ---- 1b. 引导 pip（uv 创建的 venv 默认不带 pip）----
+if ! "$VENV_PY" -m pip --version >/dev/null 2>&1; then
+    echo "[FIX] 虚拟环境中没有 pip（uv 创建的 venv 默认不装），正在用 ensurepip 引导..."
+    if ! "$VENV_PY" -m ensurepip --upgrade >/dev/null 2>&1; then
+        echo "ERROR: ensurepip 引导失败。可选方案:" >&2
+        echo "  a) 机器上有 uv: 用 uv pip 完成后续安装（参照 README_LOCAL.md「方式 B」）" >&2
+        echo "  b) 重建带 pip 的标准 venv: rm -rf $VENV_DIR && python3 -m venv $VENV_DIR 后重跑本脚本" >&2
+        echo "     （重建会清空 venv 内已装依赖，需重下 torch 等；视频数据不受影响）" >&2
+        exit 1
     fi
 fi
 
