@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# ============================================================
+# VBench 一键环境安装脚本
+#
+# 用法:
+#   ./setup_env.sh                     全量: venv + cu118 torch + requirements.txt + detectron2 + 自检
+#   ./setup_env.sh --skip-detectron2   跳过 detectron2（不测 GRiT 4 维时）
+#   ./setup_env.sh --venv <目录>       指定虚拟环境目录（默认 .venv）
+#   ./setup_env.sh -h                  帮助
+#
+# 说明:
+#   - 幂等，可重复运行：已有 venv 直接复用；torch / detectron2 已装则跳过。
+#   - detectron2 无法并入 requirements.txt（PyPI 无官方包、构建期依赖
+#     torch、需 --no-build-isolation 绕开 pip 构建隔离），因此由本脚本
+#     统一安装，避免部署时漏装导致 object_class / multiple_objects /
+#     color / spatial_relationship 四个维度失败。
+#   - uv 用户请参照 README_LOCAL.md 前置条件「方式 B」手动执行。
+#   - 需在仓库根目录运行（依赖 requirements.txt）。
+# ============================================================
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+用法: ./setup_env.sh [选项]
+
+  --skip-detectron2   跳过 detectron2 安装（不测 GRiT 4 维时）
+  --venv <目录>       虚拟环境目录（默认 .venv）
+  -h, --help          显示本帮助
+EOF
+    exit "${1:-0}"
+}
+
+VENV_DIR="${VENV_DIR:-.venv}"
+SKIP_DETECTRON2=false
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --skip-detectron2) SKIP_DETECTRON2=true; shift ;;
+        --venv) VENV_DIR="${2:?--venv 需要一个目录参数}"; shift 2 ;;
+        -h|--help) usage 0 ;;
+        *) echo "ERROR: 未知参数: $1" >&2; usage 1 ;;
+    esac
+done
+
+REQ_FILE="requirements.txt"
+[ -f "$REQ_FILE" ] || { echo "ERROR: 找不到 $REQ_FILE — 请在仓库根目录运行本脚本" >&2; exit 1; }
+
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+command -v "$PYTHON_BIN" >/dev/null 2>&1 || PYTHON_BIN=python
+command -v "$PYTHON_BIN" >/dev/null 2>&1 \
+    || { echo "ERROR: 未找到 python3 / python，请先安装 Python >= 3.8（推荐 3.10）" >&2; exit 1; }
+
+if ! "$PYTHON_BIN" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+    echo "ERROR: 需要 Python >= 3.8（推荐 3.10），当前: $("$PYTHON_BIN" --version 2>&1)" >&2
+    exit 1
+fi
+
+echo "============================================================"
+echo " VBench 环境安装"
+echo "============================================================"
+echo "  Python:  $("$PYTHON_BIN" --version 2>&1)"
+echo "  Venv:    $VENV_DIR"
+echo
+
+# ---- 1. 虚拟环境 ----
+if [ -x "$VENV_DIR/bin/python" ]; then
+    VENV_PY="$VENV_DIR/bin/python"
+    echo "[SKIP] 虚拟环境已存在: $VENV_DIR"
+elif [ -x "$VENV_DIR/Scripts/python.exe" ]; then
+    VENV_PY="$VENV_DIR/Scripts/python.exe"
+    echo "[SKIP] 虚拟环境已存在: $VENV_DIR"
+else
+    echo "[1/5] 创建虚拟环境: $VENV_DIR"
+    "$PYTHON_BIN" -m venv "$VENV_DIR"
+    if [ -x "$VENV_DIR/bin/python" ]; then
+        VENV_PY="$VENV_DIR/bin/python"
+    else
+        VENV_PY="$VENV_DIR/Scripts/python.exe"
+    fi
+fi
+
+# ---- 2. 构建工具链（detectron2 的 --no-build-isolation 需要它们在环境内）----
+echo "[2/5] 升级 pip / setuptools / wheel"
+"$VENV_PY" -m pip install --upgrade pip setuptools wheel
+
+# ---- 3. torch（cu118，必须先于 requirements.txt 单独安装）----
+if "$VENV_PY" -c 'import torch' >/dev/null 2>&1; then
+    echo "[SKIP] torch 已安装: $("$VENV_PY" -c 'import torch; print(torch.__version__)')"
+else
+    echo "[3/5] 安装 GPU 版 torch / torchvision (cu118)..."
+    "$VENV_PY" -m pip install torch torchvision \
+        --index-url https://download.pytorch.org/whl/cu118
+fi
+
+# ---- 4. requirements.txt ----
+echo "[4/5] 安装 requirements.txt..."
+"$VENV_PY" -m pip install -r "$REQ_FILE"
+
+# ---- 5. detectron2（可选，失败不中断）----
+if [ "$SKIP_DETECTRON2" = true ]; then
+    echo "[SKIP] 跳过 detectron2（--skip-detectron2）"
+elif "$VENV_PY" -c 'import detectron2' >/dev/null 2>&1; then
+    echo "[SKIP] detectron2 已安装"
+else
+    echo "[5/5] 安装 detectron2（GitHub 源码编译，约 5~15 分钟，需可访问 github.com）..."
+    if ! "$VENV_PY" -m pip install --no-build-isolation \
+        'detectron2@git+https://github.com/facebookresearch/detectron2.git'; then
+        echo "[WARN] detectron2 安装失败 — 常见原因: github.com 不可达、缺少编译器 / CUDA toolkit" >&2
+        echo "       不影响其余 12 个维度。需要 GRiT 4 维（object_class / multiple_objects /" >&2
+        echo "       color / spatial_relationship）时，可稍后重跑本脚本自动补装；或在有外网、" >&2
+        echo "       相同 torch/Python 版本的机器上执行:" >&2
+        echo "         pip wheel 'detectron2@git+https://github.com/facebookresearch/detectron2.git' -w wheels/" >&2
+        echo "       再把 wheels/ 拷贝到本机安装。详见 README_LOCAL.md 前置条件 3。" >&2
+    fi
+fi
+
+# ---- 环境自检 ----
+echo
+echo "============================================================"
+echo " 环境自检"
+echo "============================================================"
+"$VENV_PY" - <<'PYEOF'
+import importlib
+
+def ok(msg):
+    print(f"  [OK]   {msg}")
+
+def warn(msg):
+    print(f"  [WARN] {msg}")
+
+try:
+    import torch
+    ok(f"torch {torch.__version__}")
+    if torch.cuda.is_available():
+        ok(f"CUDA 可用（{torch.cuda.device_count()} 卡，{torch.cuda.get_device_name(0)}）")
+    else:
+        warn("CUDA 不可用 — VBench 评测必须有 CUDA GPU")
+except Exception as e:
+    warn(f"torch 导入失败: {e}")
+
+try:
+    import torchvision
+    ok(f"torchvision {torchvision.__version__}")
+except Exception as e:
+    warn(f"torchvision 导入失败: {e}")
+
+for mod in ("cv2", "transformers", "pyiqa", "clip", "decord", "PIL", "numpy"):
+    try:
+        m = importlib.import_module(mod)
+        ver = getattr(m, "__version__", "")
+        line = f"{mod} {ver}" if ver else mod
+        if mod == "numpy" and ver and int(ver.split(".")[0]) >= 2:
+            warn(f"{line} — requirements.txt pin 为 numpy<2.0.0，版本异常")
+        else:
+            ok(line)
+    except Exception as e:
+        warn(f"{mod} 导入失败: {e}")
+
+try:
+    import detectron2
+    ok(f"detectron2 {detectron2.__version__}")
+except Exception:
+    warn("detectron2 未安装 — GRiT 4 维（object_class/multiple_objects/color/spatial_relationship）会失败")
+PYEOF
+
+echo
+echo "============================================================"
+echo " 完成。后续步骤:"
+echo "   1) source $VENV_DIR/bin/activate    （Windows: $VENV_DIR\\Scripts\\activate）"
+echo "   2) python evaluate_videos.py --all --download_weights   # 预下载权重（README 第 3 步）"
+echo "   3) ./run.sh --preflight                                 # 环境体检（README 第 4 步）"
+echo "============================================================"
