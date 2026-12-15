@@ -62,7 +62,7 @@ cd VBench-test
 
 ### 1.1.2 安装 Python 环境
 
-推荐直接跑一键脚本 —— 建 venv、装 cu118 torch、装 requirements.txt、装 detectron2、跑环境自检，一条命令完成，幂等可重复：
+推荐直接跑一键脚本 —— 建 venv、装 cu118 torch、装 requirements.txt、装 detectron2、预下载 bert 分词器（scene 维度需要）、跑环境自检，一条命令完成，幂等可重复：
 
 ```bash
 ./setup_env.sh                       # 不测 GRiT 4 维可加 --skip-detectron2
@@ -70,7 +70,7 @@ cd VBench-test
 
 > 机器上装有 `uv` 时，脚本**自动优先使用 uv**（`uv venv` + `uv pip`，安装更快）；未装则回退标准 venv + pip（venv 缺 pip 时用 ensurepip 自动引导）；`--use-pip` 可强制经典模式。
 
-detectron2 安装失败只会 `[WARN]` 不会中断（GitHub 源码编译约 5~15 分钟，机器需可访问 github.com），其余依赖不受影响。
+detectron2 安装失败只会 `[WARN]` 不会中断（GitHub 源码编译约 5~15 分钟，机器需可访问 github.com），其余依赖不受影响。bert 分词器预下载失败同样只 `[WARN]`（按提示配代理或 `HF_ENDPOINT=https://hf-mirror.com` 后重跑本脚本补齐）。**分词器与评测权重就绪后，评测阶段无需任何外网/代理。**
 
 <details>
 <summary>手动等价步骤（脚本不可用 / Windows）</summary>
@@ -111,6 +111,8 @@ python evaluate_videos.py --all --download_weights --load_ckpt_from_local
 **验收**：输出 `Weight download complete`；`ls ~/.cache/vbench/` 出现 `amt_model`、`raft_model`、`grit_model` 等目录。
 
 > 只测部分维度时把 `--all` 换成 `--dimensions ...`，只下载所选维度所需权重。
+
+> bert 分词器（bert-base-uncased，scene 维度用）已由 `./setup_env.sh` 预下载到 HF 缓存；权重 + 分词器均就绪后，评测阶段无需任何外网/代理（`LOAD_LOCAL=true` 模式下完全离线）。
 
 ### 1.1.4 创建配置文件 vbench.env（推荐）
 
@@ -293,7 +295,7 @@ cd VBench-test
 
 ### 2.1.2 安装 Python 环境
 
-推荐直接跑一键脚本 —— 建 venv、装 cu118 torch、装 requirements.txt、装 detectron2、跑环境自检，一条命令完成，幂等可重复：
+推荐直接跑一键脚本 —— 建 venv、装 cu118 torch、装 requirements.txt、装 detectron2、预下载 bert 分词器（scene 维度需要）、跑环境自检，一条命令完成，幂等可重复：
 
 ```bash
 ./setup_env.sh                       # 不测 GRiT 4 维可加 --skip-detectron2
@@ -301,7 +303,7 @@ cd VBench-test
 
 > 机器上装有 `uv` 时，脚本**自动优先使用 uv**（`uv venv` + `uv pip`，安装更快）；未装则回退标准 venv + pip（venv 缺 pip 时用 ensurepip 自动引导）；`--use-pip` 可强制经典模式。
 
-detectron2 安装失败只会 `[WARN]` 不会中断（GitHub 源码编译约 5~15 分钟，机器需可访问 github.com），其余依赖不受影响。
+detectron2 安装失败只会 `[WARN]` 不会中断（GitHub 源码编译约 5~15 分钟，机器需可访问 github.com），其余依赖不受影响。bert 分词器预下载失败同样只 `[WARN]`（按提示配代理或 `HF_ENDPOINT=https://hf-mirror.com` 后重跑本脚本补齐）。**分词器与评测权重就绪后，评测阶段无需任何外网/代理。**
 
 <details>
 <summary>手动等价步骤（脚本不可用 / Windows）</summary>
@@ -342,6 +344,8 @@ python evaluate_videos.py --all --download_weights --load_ckpt_from_local
 **验收**：输出 `Weight download complete`；`ls ~/.cache/vbench/` 出现 `amt_model`、`raft_model`、`grit_model` 等目录。
 
 > 只测部分维度时把 `--all` 换成 `--dimensions ...`，只下载所选维度所需权重。
+
+> bert 分词器（bert-base-uncased，scene 维度用）已由 `./setup_env.sh` 预下载到 HF 缓存；权重 + 分词器均就绪后，评测阶段无需任何外网/代理（`LOAD_LOCAL=true` 模式下完全离线）。
 
 ### 2.1.4 创建配置文件 vbench.env（推荐）
 
@@ -442,7 +446,7 @@ python compare_runs.py \
 | `torch.OutOfMemoryError` | GPU 被 serving 占用 | 停 serving 或 `--gpu_id` 换卡（见 2.3） |
 | `SHA256 checksum does not match` | CLIP 权重下载损坏 | `rm -f ~/.cache/clip/ViT-L-14.pt`（或对应文件）后重跑，自动重下 |
 | `ModuleNotFoundError: No module named 'detectron2'`，4 个 GRiT 维度秒失败 | venv 里没装 detectron2 | `./setup_env.sh` 补装（见 2.1.2），重跑只补这 4 维 |
-| `Can't load tokenizer for 'bert-base-uncased'`（scene 维度） | huggingface.co 不可达，bert 分词器首次使用需联网下载 | `export HF_ENDPOINT=https://hf-mirror.com` 后重跑；镜像也不通时从有外网机器拷 `~/.cache/huggingface/hub/models--bert-base-uncased/` 整目录到同路径 |
+| `Can't load tokenizer for 'bert-base-uncased'`（scene 维度） | huggingface.co 不可达，bert 分词器首次使用需联网下载 | 环境准备阶段解决（2.1.2）：`export HF_ENDPOINT=https://hf-mirror.com` 或配代理后重跑 `./setup_env.sh` 预下载；或从有外网机器拷 `~/.cache/huggingface/hub/models--bert-base-uncased/` 整目录到同路径 |
 | Preflight 提示 Gateway 检查失败 | 误用了非 skip_sample 模式 | 确认命令带 `--skip_sample`（serving 已停时 Gateway 检查会失败，属预期） |
 | 个别维度 `eval_failed` | 见该维度 stderr 输出 | 修复后重跑 `./run.sh --skip_sample`，只补失败维度（见 2.5） |
 | 权重缺失告警 | 2.1.3 没做或没做完 | `python evaluate_videos.py --all --download_weights` 后重跑 |

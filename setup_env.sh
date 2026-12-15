@@ -17,6 +17,8 @@
 #     torch、需 --no-build-isolation 绕开 pip 构建隔离），因此由本脚本
 #     统一安装，避免部署时漏装导致 object_class / multiple_objects /
 #     color / spatial_relationship 四个维度失败。
+#   - 预下载 bert-base-uncased 分词器（scene 维度运行时依赖）：环境准备
+#     阶段拉到本地缓存后，评测阶段无需任何外网/代理。
 #   - 需在仓库根目录运行（依赖 requirements.txt）。
 # ============================================================
 set -euo pipefail
@@ -89,7 +91,7 @@ elif [ -x "$VENV_DIR/Scripts/python.exe" ]; then
     VENV_PY="$VENV_DIR/Scripts/python.exe"
     echo "[SKIP] 虚拟环境已存在: $VENV_DIR"
 else
-    echo "[1/5] 创建虚拟环境: $VENV_DIR"
+    echo "[1/6] 创建虚拟环境: $VENV_DIR"
     if [ "$USE_UV" = true ]; then
         uv venv --python "$PYTHON_BIN" "$VENV_DIR"
     else
@@ -125,10 +127,10 @@ fi
 
 # ---- 2. 构建工具链（detectron2 的 --no-build-isolation 需要它们在环境内）----
 if [ "$USE_UV" = true ]; then
-    echo "[2/5] 安装构建工具链（uv 模式: setuptools / wheel / pip）"
+    echo "[2/6] 安装构建工具链（uv 模式: setuptools / wheel / pip）"
     pip_install setuptools wheel pip
 else
-    echo "[2/5] 升级 pip / setuptools / wheel"
+    echo "[2/6] 升级 pip / setuptools / wheel"
     pip_install --upgrade pip setuptools wheel
 fi
 
@@ -136,13 +138,13 @@ fi
 if "$VENV_PY" -c 'import torch' >/dev/null 2>&1; then
     echo "[SKIP] torch 已安装: $("$VENV_PY" -c 'import torch; print(torch.__version__)')"
 else
-    echo "[3/5] 安装 GPU 版 torch / torchvision (cu118)..."
+    echo "[3/6] 安装 GPU 版 torch / torchvision (cu118)..."
     pip_install torch torchvision \
         --index-url https://download.pytorch.org/whl/cu118
 fi
 
 # ---- 4. requirements.txt ----
-echo "[4/5] 安装 requirements.txt..."
+echo "[4/6] 安装 requirements.txt..."
 pip_install -r "$REQ_FILE"
 
 # ---- 5. detectron2（可选，失败不中断）----
@@ -151,7 +153,7 @@ if [ "$SKIP_DETECTRON2" = true ]; then
 elif "$VENV_PY" -c 'import detectron2' >/dev/null 2>&1; then
     echo "[SKIP] detectron2 已安装"
 else
-    echo "[5/5] 安装 detectron2（GitHub 源码编译，约 5~15 分钟，需可访问 github.com）..."
+    echo "[5/6] 安装 detectron2（GitHub 源码编译，约 5~15 分钟，需可访问 github.com）..."
     if ! pip_install --no-build-isolation \
         'detectron2@git+https://github.com/facebookresearch/detectron2.git'; then
         echo "[WARN] detectron2 安装失败 — 常见原因: github.com 不可达、缺少编译器 / CUDA toolkit" >&2
@@ -161,6 +163,22 @@ else
         echo "         pip wheel 'detectron2@git+https://github.com/facebookresearch/detectron2.git' -w wheels/" >&2
         echo "       再把 wheels/ 拷贝到本机安装。详见 README_LOCAL.md 前置条件 3。" >&2
     fi
+fi
+
+# ---- 6. bert-base-uncased 分词器（scene 维度运行时依赖；预下载后评测无需外网）----
+echo "[6/6] 检查 / 预下载 bert-base-uncased 分词器（scene 维度需要）..."
+if "$VENV_PY" - <<'PYEOF' >/dev/null 2>&1
+from transformers import BertTokenizer
+BertTokenizer.from_pretrained('bert-base-uncased')
+PYEOF
+then
+    echo "  [OK]   bert-base-uncased 分词器已就绪（scene 可离线评测）"
+else
+    echo "  [WARN] bert-base-uncased 分词器不可用 — scene 维度评测时将需要外网（huggingface.co）" >&2
+    echo "         环境准备阶段任选其一解决（处理后重跑本脚本自动补齐，幂等）:" >&2
+    echo "         a) 配置代理: export http_proxy=http://<addr>:<port> https_proxy=http://<addr>:<port>" >&2
+    echo "         b) HF 镜像: export HF_ENDPOINT=https://hf-mirror.com" >&2
+    echo "         c) 从有外网机器拷贝 ~/.cache/huggingface/hub/models--bert-base-uncased/ 整目录到本机同路径" >&2
 fi
 
 # ---- 环境自检 ----
@@ -210,6 +228,13 @@ try:
     ok(f"detectron2 {detectron2.__version__}")
 except Exception:
     warn("detectron2 未安装 — GRiT 4 维（object_class/multiple_objects/color/spatial_relationship）会失败")
+
+try:
+    from transformers import BertTokenizer
+    BertTokenizer.from_pretrained('bert-base-uncased')
+    ok("bert-base-uncased 分词器已缓存（scene 可离线评测）")
+except Exception:
+    warn("bert-base-uncased 分词器未缓存 — scene 评测时需外网（解决方法见 setup_env.sh 第 6 步提示）")
 PYEOF
 
 echo
@@ -218,4 +243,5 @@ echo " 完成。后续步骤:"
 echo "   1) source $VENV_DIR/bin/activate    （Windows: $VENV_DIR\\Scripts\\activate）"
 echo "   2) python evaluate_videos.py --all --download_weights   # 预下载权重（README 第 3 步）"
 echo "   3) ./run.sh --preflight                                 # 环境体检（README 第 4 步）"
+echo "（评测权重 + bert 分词器均就绪后，评测阶段无需任何外网/代理）"
 echo "============================================================"
